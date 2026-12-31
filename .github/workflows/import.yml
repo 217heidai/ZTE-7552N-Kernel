@@ -1,0 +1,79 @@
+name: Import ZTE 7552N kernel source
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download and extract ZTE official GPLv2 package (double gzip)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          url='https://download.ztedevices.com/device/global/support/opensource/2/20261110_01/ZTE%207552N_Android(13)_kernel(5.4.254).tar.gz'
+          curl -L --fail --retry 3 --retry-delay 5 -o /tmp/zte-package.tar.gz "$url"
+          ls -lh /tmp/zte-package.tar.gz
+          file /tmp/zte-package.tar.gz || true
+          rm -rf /tmp/layer1 /tmp/src
+          mkdir -p /tmp/layer1 /tmp/src
+          # First gzip layer: normally a tar.gz; fall back to gzip(gzip(tar)).
+          if tar -tzf /tmp/zte-package.tar.gz >/dev/null 2>&1; then
+            tar -xzf /tmp/zte-package.tar.gz -C /tmp/layer1
+          else
+            gzip -dc /tmp/zte-package.tar.gz > /tmp/layer1.tar
+            if tar -tf /tmp/layer1.tar >/dev/null 2>&1; then
+              tar -xf /tmp/layer1.tar -C /tmp/layer1
+            else
+              gzip -dc /tmp/layer1.tar | tar -x -C /tmp/layer1
+            fi
+          fi
+          find /tmp/layer1 -maxdepth 3 | head -n 100
+          # Second gzip layer: inner archive, if present.
+          inner="$(find /tmp/layer1 -maxdepth 3 -type f \( -iname '*.tar.gz' -o -iname '*.tgz' -o -iname '*.tar' -o -iname '*.gz' \) | sort | head -n 1)"
+          if [ -n "$inner" ]; then
+            echo "Inner archive: $inner"
+            if tar -tzf "$inner" >/dev/null 2>&1; then
+              tar -xzf "$inner" -C /tmp/src
+            elif tar -tf "$inner" >/dev/null 2>&1; then
+              tar -xf "$inner" -C /tmp/src
+            else
+              gzip -dc "$inner" | tar -x -C /tmp/src
+            fi
+          else
+            cp -a /tmp/layer1/. /tmp/src/
+          fi
+          find /tmp/src -maxdepth 2 | head -n 100
+          # Flatten a single top-level directory, if any.
+          src=/tmp/src
+          entries="$(find "$src" -mindepth 1 -maxdepth 1 | wc -l)"
+          if [ "$entries" -eq 1 ]; then
+            only="$(find "$src" -mindepth 1 -maxdepth 1)"
+            if [ -d "$only" ]; then
+              src="$only"
+            fi
+          fi
+          echo "Source root: $src"
+          rsync -a --exclude='.git/' --exclude='.github/workflows/import.yml' --exclude='/README.md' "$src"/ ./
+          ls -la | head -n 100
+
+      - name: Commit and push source
+        shell: bash
+        run: |
+          set -euxo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          if git diff --cached --quiet; then
+            echo 'No changes to commit.'
+            exit 0
+          fi
+          git commit -m 'Import ZTE 7552N kernel source (GPLv2)'
+          git push
